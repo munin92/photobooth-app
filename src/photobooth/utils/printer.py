@@ -123,7 +123,7 @@ def get_print_queue_linux(printer_name: str):
     jobs = []
     for line in queue_raw.splitlines():
         tokens = line.split()
-        if len(tokens) < 2:
+        if len(tokens) < 2 or "-" not in tokens[0]:
             continue
         jobs.append({"id": tokens[0], "owner": tokens[1]})
 
@@ -147,7 +147,7 @@ def get_print_queue_windows(printer_name):
     finally:
         win32print.ClosePrinter(handle)
 
-    jobs = [{"id": job["JobId"], "owner": job.get("pUserName")} for job in raw_jobs]
+    jobs = [{"id": str(job["JobId"]), "owner": job.get("pUserName")} for job in raw_jobs]
 
     return len(jobs), jobs
 

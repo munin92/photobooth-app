@@ -11,11 +11,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/print", tags=["print"])
 
 
+class PrintJob(BaseModel):
+    id: str
+    owner: str | None = None
+
+
 class PrintQueueStatus(BaseModel):
     printer_name: str
     queue_depth: int
-    printer_status: str
-    jobs: list[dict]
+    printer_status: PrinterStatus
+    jobs: list[PrintJob]
     timestamp: float
 
 
@@ -33,7 +38,7 @@ def api_print_queue_status(printer_name: str | None = None) -> PrintQueueStatus:
         return PrintQueueStatus(
             printer_name="",
             queue_depth=0,
-            printer_status="unknown",
+            printer_status=PrinterStatus.UNKNOWN,
             jobs=[],
             timestamp=time.time(),
         )
@@ -54,7 +59,7 @@ def api_print_queue_status(printer_name: str | None = None) -> PrintQueueStatus:
     return PrintQueueStatus(
         printer_name=name,
         queue_depth=queue_depth,
-        printer_status=str(printer_status),
-        jobs=jobs,
+        printer_status=printer_status,
+        jobs=[PrintJob(**j) for j in jobs],
         timestamp=time.time(),
     )
