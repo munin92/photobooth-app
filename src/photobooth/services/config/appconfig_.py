@@ -17,6 +17,7 @@ from .groups.common import GroupCommon
 from .groups.hardwareinputoutput import GroupHardwareInputOutput
 from .groups.mediaprocessing import GroupMediaprocessing
 from .groups.misc import GroupMisc
+from .groups.print_queue_overlay import GroupPrintQueueOverlay
 from .groups.share import GroupShare
 from .groups.uisettings import GroupUiSettings
 
@@ -49,4 +50,5 @@ class AppConfig(BaseConfig):
     uisettings: GroupUiSettings = GroupUiSettings()
     cameras: GroupCameras = GroupCameras()
     hardwareinputoutput: GroupHardwareInputOutput = GroupHardwareInputOutput()
+    print_queue_overlay: GroupPrintQueueOverlay = GroupPrintQueueOverlay()
     misc: GroupMisc = GroupMisc()
