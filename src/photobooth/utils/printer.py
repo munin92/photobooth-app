@@ -110,6 +110,61 @@ def get_printer_status(printer_name):
 
 
 # -------------------------
+# Print Queue
+# -------------------------
+def get_print_queue_linux(printer_name: str):
+    try:
+        queue_raw = subprocess.check_output(
+            ["lpstat", "-o", printer_name],
+            text=True,
+            stderr=subprocess.STDOUT,
+            env={"LANG": "C", "LC_ALL": "C"},
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Error getting queue for printer '{printer_name}'") from exc
+
+    jobs = []
+    for line in queue_raw.splitlines():
+        tokens = line.split()
+        if len(tokens) < 2:
+            continue
+        jobs.append({"id": tokens[0], "owner": tokens[1]})
+
+    return len(jobs), jobs
+
+
+def get_print_queue_windows(printer_name):
+    if sys.platform != "win32":
+        raise RuntimeError("Windows-only function")
+
+    import pywintypes
+    import win32print
+
+    try:
+        handle = win32print.OpenPrinter(printer_name)
+    except pywintypes.error as exc:
+        raise RuntimeError(f"Error opening printer '{printer_name}' to get queue") from exc
+
+    try:
+        raw_jobs = win32print.EnumJobs(handle, 0, -1, 1)
+    finally:
+        win32print.ClosePrinter(handle)
+
+    jobs = [{"id": job["JobId"], "owner": job.get("pUserName")} for job in raw_jobs]
+
+    return len(jobs), jobs
+
+
+def get_print_queue(printer_name):
+    if sys.platform == "win32":
+        return get_print_queue_windows(printer_name)
+    elif sys.platform in ("linux", "darwin"):
+        return get_print_queue_linux(printer_name)
+
+    raise OSError(f"System '{sys.platform}' not supported.")
+
+
+# -------------------------
 # State Machine + Polling
 # -------------------------
 def monitor_printer(printer_name, callback, interval=1.0):
