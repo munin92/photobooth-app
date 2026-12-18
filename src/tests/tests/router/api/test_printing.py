@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from photobooth.appconfig import appconfig
+from photobooth.routers.api import printing
 from photobooth.utils.printer import PrinterDetails, PrinterStatus, PrintJobInfo, PrintJobState
 from photobooth.utils.printjob_tracker import PrintJobTracker
 
@@ -16,6 +17,13 @@ ITEM_B = str(uuid.uuid4())
 
 def _action(printer_name: str):
     return SimpleNamespace(processing=SimpleNamespace(printer_name=printer_name))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache():
+    printing.reset_queue_status_cache()
+    yield
+    printing.reset_queue_status_cache()
 
 
 @pytest.fixture
@@ -194,3 +202,43 @@ def test_cancel_media_print_system_down(client: TestClient, monkeypatch: pytest.
     monkeypatch.setattr(f"{MODULE}.get_print_jobs", _raise)
 
     assert client.post(f"/print/media/{ITEM_A}/cancel").status_code == 503
+
+
+def test_queue_status_is_cached_between_polls(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    monkeypatch.setattr(appconfig.share, "actions", [_action("P")])
+    calls = []
+    monkeypatch.setattr(f"{MODULE}.get_printer_details", lambda name: calls.append(name) or PrinterDetails(PrinterStatus.OK))
+    monkeypatch.setattr(f"{MODULE}.get_print_jobs", _jobs())
+
+    assert client.get("/print/queue-status").json()["reachable"] is True
+    client.get("/print/queue-status")
+
+    assert calls == ["P"]
+
+
+def test_queue_status_unreachable_when_cups_fails(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    monkeypatch.setattr(appconfig.share, "actions", [_action("P")])
+
+    def _down(name):
+        raise RuntimeError("cups down")
+
+    monkeypatch.setattr(f"{MODULE}.get_printer_details", _down)
+    monkeypatch.setattr(f"{MODULE}.get_print_jobs", _down)
+
+    data = client.get("/print/queue-status").json()
+
+    assert data["reachable"] is False
+    assert data["printer"]["status"] == "unknown"
+
+
+def test_cancel_media_drops_cached_status(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    monkeypatch.setattr(appconfig.share, "actions", [_action("P")])
+    calls = []
+    monkeypatch.setattr(f"{MODULE}.get_printer_details", lambda name: calls.append(name) or PrinterDetails(PrinterStatus.OK))
+    monkeypatch.setattr(f"{MODULE}.get_print_jobs", _jobs())
+
+    client.get("/print/queue-status")
+    client.post(f"/print/media/{ITEM_A}/cancel")
+    client.get("/print/queue-status")
+
+    assert calls == ["P", "P"]

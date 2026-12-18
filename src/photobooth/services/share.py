@@ -220,7 +220,7 @@ class ShareService(BaseService):
             logger.debug(f"stderr={completed_process.stderr.decode(errors='replace')}")
             logger.info(f"command started successfully {mediaitem}")
 
-            self._track_print_job(completed_process.stdout.decode(errors="replace"), mediaitem, printer_name)
+            self._track_print_job(completed_process.stdout.decode(errors="replace"), mediaitem, printer_name, command_template[0])
 
         updated_current_shares = self.limit_counter_increment(action_config.name)
 
@@ -238,10 +238,12 @@ class ShareService(BaseService):
                 )
             )
 
-    def _track_print_job(self, stdout: str, mediaitem: Mediaitem, printer_name: str):
+    def _track_print_job(self, stdout: str, mediaitem: Mediaitem, printer_name: str, program: str = ""):
         try:
             job_id = parse_job_id(stdout)
             if not job_id:
+                if program.rsplit("/", 1)[-1] in ("lp", "lpr"):
+                    logger.warning(f"print command gave no CUPS request id, print status not tracked: {stdout.strip()!r}")
                 return
 
             # CUPS job ids are "<queue>-<number>", so the queue is known even if no printer is configured

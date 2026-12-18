@@ -1,8 +1,10 @@
+import asyncio
 import logging
 import time
 import uuid
 
 from fastapi import APIRouter, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from ...appconfig import appconfig
@@ -21,6 +23,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/print", tags=["print"])
 
 MAX_FINISHED_JOBS_LISTED = 30
+# every open booth screen polls; one lpstat round serves all of them, and a hanging CUPS is asked less often
+CACHE_SECONDS = 1.5
+CACHE_SECONDS_UNREACHABLE = 5.0
 _UNFINISHED = (PrintJobState.PENDING, PrintJobState.PROCESSING)
 
 
@@ -47,6 +52,7 @@ class MediaPrintStats(BaseModel):
 
 class PrintQueueStatus(BaseModel):
     printer: PrinterInfo
+    reachable: bool = True
     queue_depth: int
     jobs: list[PrintJob]
     media: dict[str, MediaPrintStats]
@@ -89,8 +95,29 @@ def _media_stats(name: str, jobs: list[PrintJobInfo]) -> dict[str, MediaPrintSta
     return media
 
 
+_cache_lock = asyncio.Lock()
+_cache: tuple[float, PrintQueueStatus] | None = None
+
+
+def reset_queue_status_cache():
+    global _cache
+    _cache = None
+
+
 @router.get("/queue-status")
-def api_print_queue_status() -> PrintQueueStatus:
+async def api_print_queue_status() -> PrintQueueStatus:
+    global _cache
+    async with _cache_lock:
+        if _cache is not None:
+            age = time.monotonic() - _cache[0]
+            if age < (CACHE_SECONDS if _cache[1].reachable else CACHE_SECONDS_UNREACHABLE):
+                return _cache[1]
+        result = await run_in_threadpool(_build_queue_status)
+        _cache = (time.monotonic(), result)
+        return result
+
+
+def _build_queue_status() -> PrintQueueStatus:
     name = _configured_printer_name()
 
     if not name:
@@ -102,10 +129,12 @@ def api_print_queue_status() -> PrintQueueStatus:
             timestamp=time.time(),
         )
 
+    reachable = True
     details = PrinterDetails(status=PrinterStatus.UNKNOWN)
     try:
         details = get_printer_details(name)
     except Exception as exc:
+        reachable = False
         logger.warning(f"could not get printer details for '{name}', error: {exc}")
 
     job_infos: list[PrintJobInfo] = []
@@ -114,6 +143,7 @@ def api_print_queue_status() -> PrintQueueStatus:
         job_infos = get_print_jobs(name)
         media = _media_stats(name, job_infos)
     except Exception as exc:
+        reachable = False
         logger.warning(f"could not get print jobs for '{name}', error: {exc}")
 
     tracked = {r.job_id: r.mediaitem_id for r in print_job_tracker.records()} if job_infos else {}
@@ -122,6 +152,7 @@ def api_print_queue_status() -> PrintQueueStatus:
 
     return PrintQueueStatus(
         printer=PrinterInfo(name=name, status=details.status, reasons=details.reasons, message=details.message),
+        reachable=reachable,
         queue_depth=len(unfinished),
         jobs=[PrintJob(id=j.id, state=j.state, mediaitem_id=tracked.get(j.id)) for j in finished + unfinished],
         media=media,
@@ -134,6 +165,7 @@ def api_print_cancel_media(mediaitem_id: uuid.UUID) -> PrintCancelResult:
     """cancel all unfinished print jobs of one mediaitem"""
     item_id = str(mediaitem_id)
     records = [r for r in print_job_tracker.records() if r.mediaitem_id == item_id]
+    reset_queue_status_cache()
     if not records:
         return PrintCancelResult(canceled=0)
 
