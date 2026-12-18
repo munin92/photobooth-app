@@ -213,7 +213,8 @@ class Gphoto2Backend(AbstractBackend):
                 self._camera.trigger_capture()
                 return
             except gp.GPhoto2Error as exc:
-                if exc.code != gp.GP_ERROR_CAMERA_BUSY or attempt == CAPTURE_TRIGGER_ATTEMPTS or self._stop_event.is_set():
+                is_busy = exc.code == gp.GP_ERROR_CAMERA_BUSY  # pyrefly: ignore [missing-attribute]
+                if not is_busy or attempt == CAPTURE_TRIGGER_ATTEMPTS or self._stop_event.is_set():
                     raise
 
                 logger.warning(

@@ -19,8 +19,8 @@ except ImportError:
 
 from photobooth.services.config.groups.cameras import GroupCameraGphoto2
 
-BUSY = gp.GPhoto2Error(gp.GP_ERROR_CAMERA_BUSY)
-IO_ERROR = gp.GPhoto2Error(gp.GP_ERROR_IO)
+BUSY = gp.GPhoto2Error(-110)  # GP_ERROR_CAMERA_BUSY
+IO_ERROR = gp.GPhoto2Error(-7)  # GP_ERROR_IO
 
 
 _buf = io.BytesIO()
@@ -47,7 +47,10 @@ class FakeCamera:
         error = self.trigger_errors.pop(0) if self.trigger_errors else None
         if error:
             raise error
-        self._events = [(gp.GP_EVENT_FILE_ADDED, SimpleNamespace(folder="/", name="IMG_0001.JPG")), (gp.GP_EVENT_CAPTURE_COMPLETE, None)]
+        self._events = [
+            (GpEvents.GP_EVENT_FILE_ADDED.value, SimpleNamespace(folder="/", name="IMG_0001.JPG")),
+            (GpEvents.GP_EVENT_CAPTURE_COMPLETE.value, None),
+        ]
 
     def wait_for_event(self, timeout):
         return self._events.pop(0) if self._events else (GpEvents.GP_EVENT_TIMEOUT.value, None)
