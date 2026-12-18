@@ -44,7 +44,7 @@ class StillRequest:
     id: uuid.UUID
     subdevice_index: int
     result_file: Path | None = None
-    # error: Exception | None = None
+    error: Exception | None = None
     condition: threading.Condition = field(default_factory=threading.Condition)
 
 
@@ -365,6 +365,10 @@ class AbstractBackend(ResilientService, ABC):
 
             if not ok:
                 raise TimeoutError("timeout waiting for hires frame")
+
+            if req.error:
+                # TimeoutError is what the callers handle for a capture that did not deliver
+                raise TimeoutError(f"capture failed: {req.error}") from req.error
 
             filepath = req.result_file
             assert filepath
