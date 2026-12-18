@@ -132,11 +132,8 @@ def get_print_queue_linux(printer_name: str):
 
 
 def get_print_queue_windows(printer_name):
-    if sys.platform != "win32":
-        raise RuntimeError("Windows-only function")
-
-    import pywintypes
-    import win32print
+    import pywintypes  # pyrefly: ignore [missing-import]
+    import win32print  # pyrefly: ignore [missing-import]
 
     try:
         handle = win32print.OpenPrinter(printer_name)
