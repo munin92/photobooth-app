@@ -13,6 +13,12 @@ from .abstractbackend import AbstractBackend, StillRequest
 
 logger = logging.getLogger(__name__)
 
+# a busy camera (still flashing, autofocus hunting, ...) reports GP_ERROR_CAMERA_BUSY after ~5s; retry the same request a few times
+CAPTURE_TRIGGER_ATTEMPTS = 3
+CAPTURE_RETRY_DELAY = 1.0
+# after this many requests failed in a row the camera connection is re-initialised
+CAPTURE_FAILURES_BEFORE_REINIT = 3
+
 
 class GpWidgets(Enum):
     GP_WIDGET_WINDOW = 0
@@ -56,6 +62,7 @@ class Gphoto2Backend(AbstractBackend):
 
         self._camera = gp.Camera()  # pyrefly: ignore [missing-attribute]
         self._camera_context = gp.Context()
+        self._capture_failures = 0
 
         logger.info(f"python-gphoto2: {gp.__version__}")
         logger.info(f"libgphoto2: {gp.gp_library_version(gp.GP_VERSION_VERBOSE)}")  # pyrefly: ignore [missing-attribute]
@@ -180,6 +187,72 @@ class Gphoto2Backend(AbstractBackend):
         if self._camera:
             self._camera.exit()
 
+    def _still_wait_timeout(self) -> float:
+        # base timeout plus room for the busy retries (each trigger can block ~5s before it reports busy)
+        return super()._still_wait_timeout() + (CAPTURE_TRIGGER_ATTEMPTS - 1) * (5.0 + CAPTURE_RETRY_DELAY + 1.0)
+
+    def _drain_camera_events(self):
+        """discard pending events so a retried capture starts from a clean state"""
+        assert gp
+
+        for _ in range(10):
+            try:
+                evt_typ, _ = self._camera.wait_for_event(200)
+            except gp.GPhoto2Error:
+                return
+
+            if GpEvents(evt_typ) is GpEvents.GP_EVENT_TIMEOUT:
+                return
+
+    def _trigger_capture_with_retry(self):
+        """trigger capture, retry only if the camera reports busy. raises the last error if it does not help."""
+        assert gp
+
+        for attempt in range(1, CAPTURE_TRIGGER_ATTEMPTS + 1):
+            try:
+                self._camera.trigger_capture()
+                return
+            except gp.GPhoto2Error as exc:
+                if exc.code != gp.GP_ERROR_CAMERA_BUSY or attempt == CAPTURE_TRIGGER_ATTEMPTS or self._stop_event.is_set():
+                    raise
+
+                logger.warning(
+                    f"camera busy on capture attempt {attempt}/{CAPTURE_TRIGGER_ATTEMPTS} (error {exc.code}), retrying in {CAPTURE_RETRY_DELAY}s"
+                )
+                self._drain_camera_events()
+                time.sleep(CAPTURE_RETRY_DELAY)
+
+    def _capture_succeeded(self):
+        self._capture_failures = 0
+
+    def _capture_failed(self, req: StillRequest, reason: str):
+        """fail the request right away instead of letting the caller run into the timeout, reinit the camera if it keeps failing"""
+        with req.condition:
+            req.error = RuntimeError(reason)
+            req.condition.notify_all()
+
+        self._capture_failures += 1
+        logger.error(f"capture failed ({self._capture_failures}/{CAPTURE_FAILURES_BEFORE_REINIT} in a row): {reason}")
+
+        if self._capture_failures >= CAPTURE_FAILURES_BEFORE_REINIT:
+            self._capture_failures = 0
+            self._reinitialize_camera()
+
+    def _reinitialize_camera(self):
+        logger.error("camera keeps failing, re-initialising the camera connection")
+
+        with self._mode_machine.ext_mode_switch_lock:
+            try:
+                self.teardown_resource()
+            except Exception as exc:
+                logger.warning(f"error closing camera before re-initialising, ignored: {exc}")
+
+            self.setup_resource()  # raises ConnectionError, the supervisor then retries with backoff
+            # the new connection knows none of our settings, apply init and mode config again
+            self._mode_machine.active_mode = None
+
+        logger.info("camera connection re-initialised")
+
     def run_service(self):
         assert gp
 
@@ -205,11 +278,11 @@ class Gphoto2Backend(AbstractBackend):
                         self._mode_machine.process_switchmode("still")
 
                         try:
-                            self._camera.trigger_capture()
+                            self._trigger_capture_with_retry()
                         except gp.GPhoto2Error as exc:
                             logger.critical(f"error capture! check logs for errors. {exc}")
 
-                            # try again in next loop
+                            self._capture_failed(req, f"trigger capture failed: {exc}")
                             time.sleep(0.6)  # if it fails before next round, wait little because it might fail fast again
                             continue
 
@@ -247,7 +320,7 @@ class Gphoto2Backend(AbstractBackend):
                     if file_to_download is None:
                         logger.critical("no capture or no jpeg captured! shooting in raw-only mode?")
 
-                        # try again in next loop
+                        self._capture_failed(req, "no jpeg captured")
                         time.sleep(0.6)  # if it fails before next round, wait little because it might fail fast again
                         continue
 
@@ -270,9 +343,11 @@ class Gphoto2Backend(AbstractBackend):
                     except gp.GPhoto2Error as exc:
                         logger.critical(f"error reading camera file! check logs for errors. {exc}")
 
-                        # try again in next loop
+                        self._capture_failed(req, f"reading camera file failed: {exc}")
                         time.sleep(0.6)  # if it fails before next round, wait little because it might fail fast again
                         continue
+
+                    self._capture_succeeded()
 
                     with req.condition:
                         req.result_file = filepath
