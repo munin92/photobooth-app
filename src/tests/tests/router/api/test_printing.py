@@ -1,113 +1,195 @@
+import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from photobooth.appconfig import appconfig
-from photobooth.utils.printer import PrinterStatus
+from photobooth.utils.printer import PrinterDetails, PrinterStatus, PrintJobInfo, PrintJobState
+from photobooth.utils.printjob_tracker import PrintJobTracker
+
+MODULE = "photobooth.routers.api.printing"
+ITEM_A = str(uuid.uuid4())
+ITEM_B = str(uuid.uuid4())
 
 
 def _action(printer_name: str):
     return SimpleNamespace(processing=SimpleNamespace(printer_name=printer_name))
 
 
-def test_queue_status_with_printer(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(appconfig.share, "actions", [_action("PDF")])
+@pytest.fixture
+def tracker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PrintJobTracker:
+    tracker = PrintJobTracker(tmp_path / "jobs.json")
+    monkeypatch.setattr(f"{MODULE}.print_job_tracker", tracker)
+    return tracker
+
+
+def _jobs(*states: tuple[str, PrintJobState]):
+    return lambda name: [PrintJobInfo(id=job_id, owner="x", state=state) for job_id, state in states]
+
+
+def test_queue_status_full(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    monkeypatch.setattr(appconfig.share, "actions", [_action("P")])
     monkeypatch.setattr(
-        "photobooth.routers.api.printing.get_printer_status",
-        lambda name: (PrinterStatus.OK, "printer pdf is idle."),
+        f"{MODULE}.get_printer_details",
+        lambda name: PrinterDetails(PrinterStatus.BUSY, ["media-empty-error"], "The printer is not responding."),
     )
     monkeypatch.setattr(
-        "photobooth.routers.api.printing.get_print_queue",
-        lambda name: (2, [{"id": "P-1", "owner": "x"}, {"id": "P-2", "owner": "y"}]),
+        f"{MODULE}.get_print_jobs",
+        _jobs(
+            ("P-1", PrintJobState.COMPLETED),
+            ("P-2", PrintJobState.PROCESSING),
+            ("P-3", PrintJobState.PENDING),
+            ("P-4", PrintJobState.ABORTED),
+            ("P-5", PrintJobState.CANCELED),
+            ("Q-9", PrintJobState.PENDING),
+        ),
     )
+    for job_id, item in [("P-1", ITEM_A), ("P-2", ITEM_A), ("P-3", ITEM_B), ("P-4", ITEM_B), ("P-5", ITEM_B), ("P-6", ITEM_A)]:
+        tracker.record(job_id, item, "P")
+    tracker.record("Q-9", ITEM_B, "Q")  # other printer, ignored for media stats
 
     response = client.get("/print/queue-status")
     assert response.status_code == 200
-
     data = response.json()
-    assert data["printer_name"] == "PDF"
-    assert data["queue_depth"] == 2
-    assert data["printer_status"] == "ok"
-    assert len(data["jobs"]) == 2
+
+    assert data["printer"] == {
+        "name": "P",
+        "status": "busy",
+        "reasons": ["media-empty-error"],
+        "message": "The printer is not responding.",
+    }
+    assert data["queue_depth"] == 3
+    assert {j["id"]: j["state"] for j in data["jobs"]} == {
+        "P-1": "completed",
+        "P-2": "processing",
+        "P-3": "pending",
+        "P-4": "aborted",
+        "P-5": "canceled",
+        "Q-9": "pending",
+    }
+    assert next(j for j in data["jobs"] if j["id"] == "P-3")["mediaitem_id"] == ITEM_B
+    # P-6 is tracked but CUPS forgot it: counted as completed
+    assert data["media"][ITEM_A] == {"queued": 0, "printing": True, "completed": 2, "failed": 0, "canceled": 0}
+    assert data["media"][ITEM_B] == {"queued": 1, "printing": False, "completed": 0, "failed": 1, "canceled": 1}
+    assert isinstance(data["timestamp"], float)
 
 
 def test_queue_status_no_printer_configured(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(appconfig.share, "actions", [_action("")])
 
-    response = client.get("/print/queue-status")
-    assert response.status_code == 200
+    data = client.get("/print/queue-status").json()
 
-    data = response.json()
-    assert data["printer_name"] == ""
+    assert data["printer"] == {"name": "", "status": "unknown", "reasons": [], "message": None}
     assert data["queue_depth"] == 0
-    assert data["printer_status"] == "unknown"
     assert data["jobs"] == []
+    assert data["media"] == {}
 
 
-def test_queue_status_printer_status_raises(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    """get_printer_status raising must not 500: status degrades to 'unknown', queue still reported."""
-    monkeypatch.setattr(appconfig.share, "actions", [_action("PDF")])
+def test_queue_status_lpstat_fails_degrades(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    monkeypatch.setattr(appconfig.share, "actions", [_action("P")])
+    tracker.record("P-1", ITEM_A, "P")
 
     def _raise(name):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("photobooth.routers.api.printing.get_printer_status", _raise)
-    monkeypatch.setattr(
-        "photobooth.routers.api.printing.get_print_queue",
-        lambda name: (1, [{"id": "PDF-1", "owner": "x"}]),
-    )
+    monkeypatch.setattr(f"{MODULE}.get_printer_details", _raise)
+    monkeypatch.setattr(f"{MODULE}.get_print_jobs", _raise)
 
     response = client.get("/print/queue-status")
     assert response.status_code == 200
-
     data = response.json()
-    assert data["printer_status"] == "unknown"
-    assert data["queue_depth"] == 1
-    assert len(data["jobs"]) == 1
+
+    assert data["printer"]["status"] == "unknown"
+    assert data["printer"]["name"] == "P"
+    assert data["queue_depth"] == 0
+    assert data["jobs"] == []
+    assert data["media"] == {}  # unknown state must not be reported as "completed"
 
 
-def test_queue_status_print_queue_raises(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    """get_print_queue raising must not 500: jobs empty, depth 0, printer status still reported."""
-    monkeypatch.setattr(appconfig.share, "actions", [_action("PDF")])
-    monkeypatch.setattr(
-        "photobooth.routers.api.printing.get_printer_status",
-        lambda name: (PrinterStatus.OK, "printer pdf is idle."),
-    )
+def test_queue_status_jobs_fail_printer_still_reported(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    monkeypatch.setattr(appconfig.share, "actions", [_action("P")])
+    monkeypatch.setattr(f"{MODULE}.get_printer_details", lambda name: PrinterDetails(PrinterStatus.OK))
 
     def _raise(name):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("photobooth.routers.api.printing.get_print_queue", _raise)
+    monkeypatch.setattr(f"{MODULE}.get_print_jobs", _raise)
 
-    response = client.get("/print/queue-status")
-    assert response.status_code == 200
-
-    data = response.json()
-    assert data["printer_status"] == "ok"
-    assert data["queue_depth"] == 0
+    data = client.get("/print/queue-status").json()
+    assert data["printer"]["status"] == "ok"
     assert data["jobs"] == []
 
 
-def test_queue_status_printer_name_override(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    """The ?printer_name=Foo query override is passed through to the utils."""
+def test_queue_status_printer_name_override(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
     captured: dict[str, str] = {}
 
-    def _status(name):
-        captured["status"] = name
-        return PrinterStatus.OK, "printer foo is idle."
+    def _details(name):
+        captured["details"] = name
+        return PrinterDetails(PrinterStatus.OK)
 
-    def _queue(name):
-        captured["queue"] = name
-        return 0, []
+    def _get_jobs(name):
+        captured["jobs"] = name
+        return []
 
-    monkeypatch.setattr("photobooth.routers.api.printing.get_printer_status", _status)
-    monkeypatch.setattr("photobooth.routers.api.printing.get_print_queue", _queue)
+    monkeypatch.setattr(f"{MODULE}.get_printer_details", _details)
+    monkeypatch.setattr(f"{MODULE}.get_print_jobs", _get_jobs)
 
-    response = client.get("/print/queue-status", params={"printer_name": "Foo"})
+    data = client.get("/print/queue-status", params={"printer_name": "Foo"}).json()
+
+    assert data["printer"]["name"] == "Foo"
+    assert captured == {"details": "Foo", "jobs": "Foo"}
+
+
+def test_queue_status_finished_jobs_capped(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    monkeypatch.setattr(appconfig.share, "actions", [_action("P")])
+    monkeypatch.setattr(f"{MODULE}.get_printer_details", lambda name: PrinterDetails(PrinterStatus.OK))
+    monkeypatch.setattr(
+        f"{MODULE}.get_print_jobs", _jobs(*[(f"P-{i}", PrintJobState.COMPLETED) for i in range(100)], ("P-100", PrintJobState.PENDING))
+    )
+
+    data = client.get("/print/queue-status").json()
+
+    assert len(data["jobs"]) == 31
+    assert data["queue_depth"] == 1
+
+
+def test_cancel_media_cancels_only_unfinished_jobs_of_item(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    tracker.record("P-1", ITEM_A, "P")
+    tracker.record("P-2", ITEM_A, "P")
+    tracker.record("P-3", ITEM_A, "P")
+    tracker.record("P-4", ITEM_B, "P")
+    monkeypatch.setattr(
+        f"{MODULE}.get_print_jobs",
+        _jobs(("P-1", PrintJobState.COMPLETED), ("P-2", PrintJobState.PENDING), ("P-3", PrintJobState.PROCESSING), ("P-4", PrintJobState.PENDING)),
+    )
+    canceled_ids: list[str] = []
+    monkeypatch.setattr(f"{MODULE}.cancel_print_jobs", lambda ids: canceled_ids.extend(ids) or len(ids))
+
+    response = client.post(f"/print/media/{ITEM_A}/cancel")
+
     assert response.status_code == 200
+    assert response.json() == {"canceled": 2}
+    assert canceled_ids == ["P-2", "P-3"]
 
-    data = response.json()
-    assert data["printer_name"] == "Foo"
-    assert captured["status"] == "Foo"
-    assert captured["queue"] == "Foo"
+
+def test_cancel_media_untracked_item(client: TestClient, tracker: PrintJobTracker):
+    response = client.post(f"/print/media/{uuid.uuid4()}/cancel")
+    assert response.status_code == 200
+    assert response.json() == {"canceled": 0}
+
+
+def test_cancel_media_invalid_id(client: TestClient):
+    assert client.post("/print/media/not-a-uuid/cancel").status_code == 422
+
+
+def test_cancel_media_print_system_down(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    tracker.record("P-1", ITEM_A, "P")
+
+    def _raise(name):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(f"{MODULE}.get_print_jobs", _raise)
+
+    assert client.post(f"/print/media/{ITEM_A}/cancel").status_code == 503
