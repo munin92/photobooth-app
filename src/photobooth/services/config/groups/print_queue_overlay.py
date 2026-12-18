@@ -11,7 +11,7 @@ class GroupPrintQueueOverlay(BaseModel):
     model_config = ConfigDict(title="Print Queue Overlay")
 
     enabled: bool = Field(
-        default=False,
+        default=True,
         description="Enable the print queue overlay displaying pending print jobs.",
     )
 

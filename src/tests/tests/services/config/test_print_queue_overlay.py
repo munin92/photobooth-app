@@ -4,7 +4,7 @@ from photobooth.appconfig import AppConfig
 def test_print_queue_overlay_defaults():
     appconfig = AppConfig()
 
-    assert appconfig.print_queue_overlay.enabled is False
+    assert appconfig.print_queue_overlay.enabled is True
     assert appconfig.print_queue_overlay.position == "bottom-right"
 
 
