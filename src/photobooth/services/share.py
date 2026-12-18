@@ -12,6 +12,7 @@ from ..database.database import engine
 from ..database.models import Mediaitem, ShareLimits
 from ..utils.exceptions import ShareCommandError, ShareParameterError, WrongMediaTypeError
 from ..utils.printer import PrinterStatus, get_printer_status
+from ..utils.printjob_tracker import parse_job_id, print_job_tracker
 from .base import BaseService
 from .sse import sse_service
 from .sse.sse_ import SseEventTranslateableFrontendNotification
@@ -219,6 +220,8 @@ class ShareService(BaseService):
             logger.debug(f"stderr={completed_process.stderr.decode(errors='replace')}")
             logger.info(f"command started successfully {mediaitem}")
 
+            self._track_print_job(completed_process.stdout.decode(errors="replace"), mediaitem, printer_name)
+
         updated_current_shares = self.limit_counter_increment(action_config.name)
 
         if action_config.processing.max_shares > 0:
@@ -234,6 +237,17 @@ class ShareService(BaseService):
                     },
                 )
             )
+
+    def _track_print_job(self, stdout: str, mediaitem: Mediaitem, printer_name: str):
+        try:
+            job_id = parse_job_id(stdout)
+            if not job_id:
+                return
+
+            # CUPS job ids are "<queue>-<number>", so the queue is known even if no printer is configured
+            print_job_tracker.record(job_id, str(mediaitem.id), printer_name or job_id.rsplit("-", 1)[0])
+        except Exception as exc:
+            logger.warning(f"could not track print job: {exc}")
 
     def limit_counter_reset(self, field: str):
         try:

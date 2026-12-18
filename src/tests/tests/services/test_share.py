@@ -1,6 +1,7 @@
 import logging
 import subprocess
 import time
+import uuid
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from photobooth.database.models import Mediaitem, ShareLimits
 from photobooth.services.config.groups.share import ShareConfigurationSet, ShareProcessing, ShareProcessingParameters
 from photobooth.services.config.models.trigger import Trigger
 from photobooth.utils.exceptions import ShareCommandError, ShareParameterError, WrongMediaTypeError
+from photobooth.utils.printjob_tracker import PrintJobTracker
 
 logger = logging.getLogger(name=None)
 
@@ -202,3 +204,46 @@ def test_share_command_failure_does_not_increment_quota(mock_run, _container: Co
 
     with Session(engine) as session:
         assert session.get(ShareLimits, action.name) is None
+
+
+def _mock_stdout(stdout: bytes):
+    return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr=b"")
+
+
+@patch("subprocess.run")
+def test_share_records_cups_job_id(mock_run, _container: Container, tmp_path: Path):
+    mock_run.return_value = _mock_stdout(b"request id is SELPHY_CP1500-164 (1 file(s))\n")
+    appconfig.share.actions[0].processing.printer_name = ""
+    tracker = PrintJobTracker(tmp_path / "jobs.json")
+    mediaitem = Mediaitem(id=uuid.uuid4(), media_type="image", processed=Path("1.jpg"))
+
+    with patch("photobooth.services.share.print_job_tracker", tracker):
+        _container.share_service.share(mediaitem, 0)
+
+    (record,) = tracker.records()
+    assert record.job_id == "SELPHY_CP1500-164"
+    assert record.mediaitem_id == str(mediaitem.id)
+    assert record.printer_name == "SELPHY_CP1500"  # no printer configured: taken from job id
+
+
+@patch("subprocess.run")
+def test_share_without_job_id_tracks_nothing(mock_run, _container: Container, tmp_path: Path):
+    mock_run.return_value = _mock_stdout(b"custom output\n")
+    tracker = PrintJobTracker(tmp_path / "jobs.json")
+
+    with patch("photobooth.services.share.print_job_tracker", tracker):
+        _container.share_service.share(Mediaitem(media_type="image", processed=Path("1.jpg")), 0)
+
+    assert tracker.records() == []
+
+
+@patch("subprocess.run")
+def test_share_tracker_failure_does_not_fail_share(mock_run, _container: Container):
+    mock_run.return_value = _mock_stdout(b"request id is P-1 (1 file(s))\n")
+
+    class Broken:
+        def record(self, *args):
+            raise OSError("disk full")
+
+    with patch("photobooth.services.share.print_job_tracker", Broken()):
+        _container.share_service.share(Mediaitem(media_type="image", processed=Path("1.jpg")), 0)
