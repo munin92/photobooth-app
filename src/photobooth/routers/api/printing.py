@@ -33,7 +33,6 @@ class PrinterInfo(BaseModel):
 
 class PrintJob(BaseModel):
     id: str
-    owner: str | None = None
     state: PrintJobState
     mediaitem_id: str | None = None
 
@@ -91,8 +90,8 @@ def _media_stats(name: str, jobs: list[PrintJobInfo]) -> dict[str, MediaPrintSta
 
 
 @router.get("/queue-status")
-def api_print_queue_status(printer_name: str | None = None) -> PrintQueueStatus:
-    name = printer_name or _configured_printer_name()
+def api_print_queue_status() -> PrintQueueStatus:
+    name = _configured_printer_name()
 
     if not name:
         return PrintQueueStatus(
@@ -124,7 +123,7 @@ def api_print_queue_status(printer_name: str | None = None) -> PrintQueueStatus:
     return PrintQueueStatus(
         printer=PrinterInfo(name=name, status=details.status, reasons=details.reasons, message=details.message),
         queue_depth=len(unfinished),
-        jobs=[PrintJob(id=j.id, owner=j.owner, state=j.state, mediaitem_id=tracked.get(j.id)) for j in finished + unfinished],
+        jobs=[PrintJob(id=j.id, state=j.state, mediaitem_id=tracked.get(j.id)) for j in finished + unfinished],
         media=media,
         timestamp=time.time(),
     )

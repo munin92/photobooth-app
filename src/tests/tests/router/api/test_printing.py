@@ -122,7 +122,8 @@ def test_queue_status_jobs_fail_printer_still_reported(client: TestClient, monke
     assert data["jobs"] == []
 
 
-def test_queue_status_printer_name_override(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+def test_queue_status_ignores_printer_name_from_client(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+    monkeypatch.setattr(appconfig.share, "actions", [_action("P")])
     captured: dict[str, str] = {}
 
     def _details(name):
@@ -136,10 +137,10 @@ def test_queue_status_printer_name_override(client: TestClient, monkeypatch: pyt
     monkeypatch.setattr(f"{MODULE}.get_printer_details", _details)
     monkeypatch.setattr(f"{MODULE}.get_print_jobs", _get_jobs)
 
-    data = client.get("/print/queue-status", params={"printer_name": "Foo"}).json()
+    data = client.get("/print/queue-status", params={"printer_name": "-hevil.example"}).json()
 
-    assert data["printer"]["name"] == "Foo"
-    assert captured == {"details": "Foo", "jobs": "Foo"}
+    assert data["printer"]["name"] == "P"
+    assert captured == {"details": "P", "jobs": "P"}
 
 
 def test_queue_status_finished_jobs_capped(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):

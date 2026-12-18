@@ -1,6 +1,7 @@
 """parsing of real `lpstat` output, captured from a CUPS 2.x container (LANG=C)."""
 
 import subprocess
+from unittest.mock import patch
 
 import pytest
 
@@ -11,7 +12,9 @@ from photobooth.utils.printer import (
     cancel_all_print_jobs_linux,
     cancel_print_jobs_linux,
     get_print_jobs_linux,
+    get_print_queue_linux,
     get_printer_details_linux,
+    get_printer_status_linux,
     parse_printer_details_linux,
 )
 
@@ -218,3 +221,19 @@ def test_dispatch_unsupported_platform(monkeypatch: pytest.MonkeyPatch):
         printer.get_print_jobs("X")
     with pytest.raises(OSError):
         printer.cancel_print_jobs(["X-1"])
+
+
+@pytest.mark.parametrize("name", ["-hevil.example", "", "a b", "a/b", "x,y"])
+def test_option_like_or_invalid_printer_names_never_reach_cups(name):
+    with patch("subprocess.check_output") as check_output, patch("subprocess.run") as run:
+        for call in (get_printer_details_linux, get_print_jobs_linux, cancel_all_print_jobs_linux, get_printer_status_linux, get_print_queue_linux):
+            with pytest.raises((ValueError, RuntimeError)):
+                call(name)
+        check_output.assert_not_called()
+        run.assert_not_called()
+
+
+def test_option_like_job_ids_are_not_canceled():
+    with patch("subprocess.run") as run:
+        assert cancel_print_jobs_linux(["-a", "-hevil-1"]) == 0
+        run.assert_not_called()

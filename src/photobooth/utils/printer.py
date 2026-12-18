@@ -44,7 +44,7 @@ def get_printer_status_linux(printer_name: str):
     try:
         # force english because later parsing.
         status_raw = subprocess.check_output(
-            ["lpstat", "-p", printer_name],
+            ["lpstat", "-p", _checked_name(printer_name)],
             text=True,
             stderr=subprocess.STDOUT,
             env={"LANG": "C", "LC_ALL": "C"},
@@ -113,7 +113,7 @@ def get_printer_status(printer_name):
 def get_print_queue_linux(printer_name: str):
     try:
         queue_raw = subprocess.check_output(
-            ["lpstat", "-o", printer_name],
+            ["lpstat", "-o", _checked_name(printer_name)],
             text=True,
             stderr=subprocess.STDOUT,
             env={"LANG": "C", "LC_ALL": "C"},
@@ -186,7 +186,15 @@ class PrintJobInfo:
 
 _LPSTAT_JOB_LINE = re.compile(r"^(\S+-\d+)\s+(\S+)\s+\d+\s+\S")
 _LPSTAT_ENV = ["env", "LANG=C", "LC_ALL=C"]  # parsing relies on english output
-_JOB_ID = re.compile(r"^[\w.@+-]+-\d+$")
+_JOB_ID = re.compile(r"^[\w.@+][\w.@+-]*-\d+$")
+_PRINTER_NAME = re.compile(r"^[\w.@+][\w.@+-]*$")
+
+
+def _checked_name(printer_name: str) -> str:
+    # names end up as argv of lpstat/cancel; a leading "-" would be read as an option
+    if not _PRINTER_NAME.match(printer_name or ""):
+        raise ValueError(f"invalid printer name {printer_name!r}")
+    return printer_name
 
 
 def _run_cups(args: list[str]) -> str:
@@ -214,7 +222,7 @@ def parse_printer_details_linux(output: str) -> PrinterDetails:
 
 def get_printer_details_linux(printer_name: str) -> PrinterDetails:
     try:
-        return parse_printer_details_linux(_run_cups(["lpstat", "-l", "-p", printer_name]))
+        return parse_printer_details_linux(_run_cups(["lpstat", "-l", "-p", _checked_name(printer_name)]))
     except Exception as exc:
         raise RuntimeError(f"Error getting details for printer '{printer_name}'") from exc
 
@@ -249,8 +257,8 @@ def classify_job_state(active: bool, alerts: list[str]) -> PrintJobState:
 def get_print_jobs_linux(printer_name: str) -> list[PrintJobInfo]:
     """all jobs CUPS still remembers for the printer, oldest first"""
     try:
-        everything = _run_cups(["lpstat", "-W", "all", "-l", "-o", printer_name])
-        active_raw = _run_cups(["lpstat", "-W", "not-completed", "-o", printer_name])
+        everything = _run_cups(["lpstat", "-W", "all", "-l", "-o", _checked_name(printer_name)])
+        active_raw = _run_cups(["lpstat", "-W", "not-completed", "-o", _checked_name(printer_name)])
     except Exception as exc:
         raise RuntimeError(f"Error getting jobs for printer '{printer_name}'") from exc
 
@@ -276,7 +284,7 @@ def cancel_print_jobs_linux(job_ids: list[str]) -> int:
 def cancel_all_print_jobs_linux(printer_name: str) -> int:
     """cancel every unfinished job on the printer, returns how many were unfinished"""
     unfinished = [j for j in get_print_jobs_linux(printer_name) if j.state in (PrintJobState.PENDING, PrintJobState.PROCESSING)]
-    subprocess.run(_LPSTAT_ENV + ["cancel", "-a", printer_name], capture_output=True, timeout=10, check=True)
+    subprocess.run(_LPSTAT_ENV + ["cancel", "-a", _checked_name(printer_name)], capture_output=True, timeout=10, check=True)
     return len(unfinished)
 
 
