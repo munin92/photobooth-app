@@ -257,8 +257,9 @@ def classify_job_state(active: bool, alerts: list[str]) -> PrintJobState:
 def get_print_jobs_linux(printer_name: str) -> list[PrintJobInfo]:
     """all jobs CUPS still remembers for the printer, oldest first"""
     try:
-        everything = _run_cups(["lpstat", "-W", "all", "-l", "-o", _checked_name(printer_name)])
+        # active list first: a job finishing in between then reads as still active for one poll, never as failed
         active_raw = _run_cups(["lpstat", "-W", "not-completed", "-o", _checked_name(printer_name)])
+        everything = _run_cups(["lpstat", "-W", "all", "-l", "-o", _checked_name(printer_name)])
     except Exception as exc:
         raise RuntimeError(f"Error getting jobs for printer '{printer_name}'") from exc
 

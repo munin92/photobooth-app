@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from ...appconfig import appconfig
 from ...utils.printer import cancel_all_print_jobs
+from ..api.printing import reset_queue_status_cache
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/print", tags=["admin", "print"])
@@ -20,6 +21,7 @@ def api_admin_print_cancel_all() -> PrintCancelAllResult:
     printer_names = {a.processing.printer_name for a in appconfig.share.actions if a.processing.printer_name}
 
     canceled = 0
+    reset_queue_status_cache()
     try:
         for name in sorted(printer_names):
             canceled += cancel_all_print_jobs(name)
