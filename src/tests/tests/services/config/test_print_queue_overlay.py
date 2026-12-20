@@ -5,7 +5,7 @@ def test_print_queue_overlay_defaults():
     appconfig = AppConfig()
 
     assert appconfig.print_queue_overlay.enabled is False
-    assert appconfig.print_queue_overlay.position == "bottom-right"
+    assert appconfig.print_queue_overlay.position == "top-right"
 
 
 def test_print_queue_overlay_in_schema():

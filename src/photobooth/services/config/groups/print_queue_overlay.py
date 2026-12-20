@@ -16,7 +16,7 @@ class GroupPrintQueueOverlay(BaseModel):
     )
 
     position: Literal["top-left", "top-right", "bottom-left", "bottom-right"] = Field(
-        default="bottom-right",
+        default="top-right",
         description="Corner of the screen the print queue overlay is anchored to.",
     )
 
