@@ -1254,7 +1254,7 @@ wheels = [
 
 [[package]]
 name = "photobooth-app"
-version = "9.2.2+photobox.4"
+version = "9.2.2+photobox.5"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
