@@ -162,7 +162,7 @@ def _build_queue_status() -> PrintQueueStatus:
 
 @router.post("/media/{mediaitem_id}/cancel")
 def api_print_cancel_media(mediaitem_id: uuid.UUID) -> PrintCancelResult:
-    """cancel all unfinished print jobs of one mediaitem"""
+    """cancel the waiting print jobs of one mediaitem"""
     item_id = str(mediaitem_id)
     records = [r for r in print_job_tracker.records() if r.mediaitem_id == item_id]
     reset_queue_status_cache()
@@ -170,11 +170,12 @@ def api_print_cancel_media(mediaitem_id: uuid.UUID) -> PrintCancelResult:
         return PrintCancelResult(canceled=0)
 
     try:
-        unfinished_ids: set[str] = set()
+        # a processing job is already in the printer, which prints it anyway; canceling would only falsify its state
+        waiting_ids: set[str] = set()
         for name in {r.printer_name for r in records}:
-            unfinished_ids |= {j.id for j in get_print_jobs(name) if j.state in _UNFINISHED}
+            waiting_ids |= {j.id for j in get_print_jobs(name) if j.state is PrintJobState.PENDING}
 
-        return PrintCancelResult(canceled=cancel_print_jobs([r.job_id for r in records if r.job_id in unfinished_ids]))
+        return PrintCancelResult(canceled=cancel_print_jobs([r.job_id for r in records if r.job_id in waiting_ids]))
     except Exception as exc:
         logger.warning(f"could not cancel print jobs of {item_id}, error: {exc}")
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "print system not available") from exc

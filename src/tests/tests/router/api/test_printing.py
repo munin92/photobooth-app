@@ -164,7 +164,7 @@ def test_queue_status_finished_jobs_capped(client: TestClient, monkeypatch: pyte
     assert data["queue_depth"] == 1
 
 
-def test_cancel_media_cancels_only_unfinished_jobs_of_item(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
+def test_cancel_media_cancels_only_waiting_jobs_of_item(client: TestClient, monkeypatch: pytest.MonkeyPatch, tracker: PrintJobTracker):
     tracker.record("P-1", ITEM_A, "P")
     tracker.record("P-2", ITEM_A, "P")
     tracker.record("P-3", ITEM_A, "P")
@@ -179,8 +179,8 @@ def test_cancel_media_cancels_only_unfinished_jobs_of_item(client: TestClient, m
     response = client.post(f"/print/media/{ITEM_A}/cancel")
 
     assert response.status_code == 200
-    assert response.json() == {"canceled": 2}
-    assert canceled_ids == ["P-2", "P-3"]
+    assert response.json() == {"canceled": 1}
+    assert canceled_ids == ["P-2"]
 
 
 def test_cancel_media_untracked_item(client: TestClient, tracker: PrintJobTracker):
